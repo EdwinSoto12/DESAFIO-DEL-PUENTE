@@ -1,0 +1,550 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Desafío del Puente</title>
+<style>
+  :root{
+    --width:900px; --height:600px;
+  }
+  html,body {
+    height:100%; margin:0; background:#0b1220; display:flex; flex-direction:column; 
+    align-items:center; justify-content:center; font-family:Inter,Arial,Helvetica,sans-serif; 
+    color:#fff; user-select:none; overflow:hidden;
+  }
+  .container {
+    width:var(--width); max-width:96vw; background:#0c1422; border-radius:12px;
+    box-shadow:0 12px 40px rgba(0,0,0,0.6); overflow:hidden; position:relative;
+  }
+  header {
+    display:flex; justify-content:space-between; align-items:center; padding:12px 18px; 
+    background:linear-gradient(180deg,#071020,#0a1a2b); border-bottom:1px solid rgba(255,255,255,0.03);
+  }
+  header .left {
+    display:flex; gap:12px; align-items:center;
+  }
+  header .title {
+    font-weight:700;
+  }
+  header .controls {
+    display:flex; gap:10px; align-items:center;
+  }
+  #restartBtn {
+    background:#ff6b6b; border:none; padding:8px 12px; border-radius:8px;
+    color:#fff; cursor:pointer; font-weight:700; display:none;
+  }
+  #best {
+    opacity:.85; font-size:13px; color:#e8e8e8;
+  }
+  canvas {
+    display:block; background:#87CEEB; width:100%; height:auto;
+  }
+  .hint {
+    font-size:13px; color:#cfe8ff; opacity:.95; user-select:none;
+  }
+  .footer {
+    display:flex; justify-content:space-between; padding:10px 18px; 
+    background:linear-gradient(180deg,#071020,#071420); font-size:13px; color:#cfe8ff; user-select:none;
+  }
+  .small {
+    font-size:12px; color:#c9dff9;
+  }
+  #introOverlay {
+    position: absolute; top:0; left:0; width:100%; height:100%; 
+    background:rgba(11,18,32,0.92); display:flex; flex-direction:column; 
+    align-items:center; justify-content:center; z-index:1000; user-select:none;
+  }
+  #introOverlay h1 {
+    font-size: 48px; font-weight: 900; margin: 0; text-align:center; user-select:none;
+  }
+  #introOverlay p {
+    font-size: 20px; margin: 12px 0 0; color: #aaccee; user-select:none;
+  }
+  #introOverlay footer {
+    position: absolute; bottom: 12px; font-size: 14px; color: #aaccee; user-select:none;
+    width: 100%; text-align: center;
+  }
+  #creatorText {
+    position: absolute; bottom: 10px; width: 100%; text-align: center;
+    font-size: 16px; color: #d0d8f9; font-weight: 500; user-select:none;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+  <div class="container" role="application" aria-label="Juego de la barrita">
+    <header>
+      <div class="left">
+        <div class="title">Desafío del Puente</div>
+        <div class="hint">Mantén clic / toque para crecer la barra → suelta para girar → pulsa ←/→ o Space para caminar</div>
+      </div>
+      <div class="controls">
+        <div id="score">Puntuación: 0</div>
+        <div id="best">Mejor: 0</div>
+        <button id="restartBtn" aria-label="Reiniciar juego">Reiniciar</button>
+      </div>
+    </header>
+
+    <canvas id="gameCanvas" width="900" height="600" aria-label="Canvas del juego"></canvas>
+
+    <div id="creatorText">Creado por Edwin Soto</div>
+
+    <div class="footer">
+      <div class="small">Tocar/Click largo para alargar. Suelta para girar. Espacio/Flecha derecha para caminar.</div>
+      <div class="small">Compatible móvil — Sonidos: activados por WebAudio</div>
+    </div>
+
+    <div id="introOverlay" role="dialog" aria-modal="true" aria-label="Introducción al juego">
+      <h1>Desafío del Puente</h1>
+      <p>Haz clic o toca para empezar</p>
+      <footer>Creado por Edwin Soto</footer>
+    </div>
+  </div>
+
+  <script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const restartBtn = document.getElementById('restartBtn');
+const introOverlay = document.getElementById('introOverlay');
+const creatorText = document.getElementById('creatorText');
+
+let platforms = [];
+let player = { x:0, y:0, size:40, frame:0, frameTimer:0, frameSpeed:120, walking:false };
+let stick = { length:0, angle:0, state:'idle' };
+let camera = { x:0 };
+let score = 0;
+let best = parseInt(localStorage.getItem('stick_best') || '0', 10);
+let running = false;
+let lastTime = 0;
+let clickActive = false;
+let touchId = null;
+let walkTarget = 0;
+let walking = false;
+let gameOver = false;
+let difficultyMultiplier = 1;
+
+const GROUND_Y = H - 90;
+const PLATFORM_MIN_W = 80;
+const PLATFORM_MAX_W = 140;
+const GAP_BASE_MIN = 70;
+const GAP_BASE_MAX = 160;
+const GROW_SPEED = 6;
+const ROTATE_SPEED = 0.12;
+const WALK_SPEED = 3.5;
+
+function randInt(a,b){ return Math.floor(Math.random()*(b-a+1))+a; }
+
+function addPlatformAfter(lastPlatform) {
+  const minGap = Math.floor(GAP_BASE_MIN * difficultyMultiplier);
+  const maxGap = Math.floor(GAP_BASE_MAX * difficultyMultiplier);
+  const gap = randInt(minGap, maxGap);
+  const x = lastPlatform.x + lastPlatform.width + gap;
+  const w = randInt(PLATFORM_MIN_W, PLATFORM_MAX_W);
+  platforms.push({ x, width: w });
+}
+
+function initWorld() {
+  platforms = [];
+  camera.x = 0;
+  score = 0;
+  difficultyMultiplier = 1;
+  gameOver = false;
+  running = false;
+  stick = {length:0, angle:0, state:'idle'};
+  const startW = randInt(110,150);
+  platforms.push({ x: 60, width: startW });
+  addPlatformAfter(platforms[0]);
+  while (platforms[platforms.length-1].x < W*2) addPlatformAfter(platforms[platforms.length-1]);
+
+  player.size = 40;
+  // Posiciona al jugador sobre la primera plataforma, arriba
+  player.x = platforms[0].x + platforms[0].width - player.size - 6;
+  player.y = GROUND_Y - 80 - player.size; // 80 altura plataforma
+  player.frame = 0;
+  player.frameTimer = 0;
+  player.walking = false;
+  walking = false;
+  updateUI();
+}
+
+function updateUI() {
+  scoreEl.textContent = 'Puntuación: ' + score;
+  bestEl.textContent = 'Mejor: ' + best;
+}
+
+function pointerStart(clientX, clientY, id=null) {
+  if (gameOver || !running) return;
+  if (stick.state !== 'idle') return;
+  clickActive = true;
+  touchId = id;
+  stick.state = 'growing';
+  playGrowTick();
+}
+function pointerEnd(clientX, clientY, id=null) {
+  if (!clickActive || (id !== null && id !== touchId)) return;
+  clickActive = false;
+  touchId = null;
+  if (stick.state === 'growing') {
+    stick.state = 'rotating';
+    playPlace();
+  }
+}
+
+canvas.addEventListener('mousedown', (e)=> { 
+  e.preventDefault(); 
+  pointerStart(e.clientX,e.clientY);
+  ensureAudio();
+});
+window.addEventListener('mouseup', (e)=>{ pointerEnd(e.clientX,e.clientY); });
+
+canvas.addEventListener('touchstart', (e)=> {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  pointerStart(t.clientX,t.clientY,t.identifier);
+  ensureAudio();
+}, {passive:false});
+canvas.addEventListener('touchend', (e)=> {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  pointerEnd(t.clientX,t.clientY,t.identifier);
+}, {passive:false});
+canvas.addEventListener('touchcancel', (e)=> {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  pointerEnd(t.clientX,t.clientY,t.identifier);
+}, {passive:false});
+
+window.addEventListener('keydown', (e)=>{
+  if (!running && (e.key === 'Enter' || e.key === ' ')) {
+    startGame();
+  }
+  if (running && !gameOver && stick.state === 'placed' && !walking && (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'd')) {
+    startWalking();
+  }
+});
+
+function checkStickOutcome() {
+  const cur = platforms[0];
+  const next = platforms[1];
+  const gap = next.x - (cur.x + cur.width);
+  const L = stick.length;
+  return (L >= gap) && (L <= gap + next.width);
+}
+
+function startWalking() {
+  if (stick.state !== 'placed') return;
+  walking = true;
+  player.walking = true;
+  const cur = platforms[0], next = platforms[1];
+  const gap = next.x - (cur.x + cur.width);
+  const L = stick.length;
+  if (L >= gap && L <= gap + next.width) {
+    walkTarget = next.x + next.width - player.size - 6;
+  } else {
+    walkTarget = (cur.x + cur.width) + L;
+  }
+  playWalkStep();
+}
+
+function advanceAfterSuccess() {
+  score++;
+  difficultyMultiplier = 1 + Math.min(1.2, score * 0.06);
+  updateUI();
+
+  const shift = platforms[1].x - platforms[0].x;
+  const steps = Math.max(30, Math.floor(shift / 4));
+  let step = 0;
+  const shiftPer = shift / steps;
+
+  const slideInterval = setInterval(() => {
+    camera.x += shiftPer;
+    step++;
+    if (step >= steps) {
+      clearInterval(slideInterval);
+      platforms.shift();
+      while (platforms[platforms.length-1].x < camera.x + W * 2) addPlatformAfter(platforms[platforms.length-1]);
+      stick = {length:0, angle:0, state:'idle'};
+      player.x = platforms[0].x + platforms[0].width - player.size - 6;
+      player.y = GROUND_Y - 80 - player.size;
+      walking = false;
+      player.walking = false;
+    }
+  }, 12);
+}
+
+function triggerGameOver() {
+  gameOver = true;
+  running = false;
+  playFall();
+  if (score > best) {
+    best = score;
+    localStorage.setItem('stick_best', String(best));
+    bestEl.textContent = 'Mejor: ' + best;
+  }
+  restartBtn.style.display = 'inline-block';
+}
+
+function update(dt) {
+  if (stick.state === 'growing' && clickActive) {
+    stick.length += GROW_SPEED;
+    if (Math.random() < 0.28) playGrowTick();
+  }
+  if (stick.state === 'rotating') {
+    // Corregimos la rotación: la barra primero sube (crece verticalmente), luego rota 90 grados hacia la derecha (horizontal)
+    if (stick.angle < Math.PI / 2) {
+      stick.angle += ROTATE_SPEED;
+      if (stick.angle > Math.PI / 2) stick.angle = Math.PI / 2;
+    } else {
+      stick.state = 'placed';
+    }
+  }
+  if (walking) {
+    player.x += WALK_SPEED;
+    const threshold = camera.x + W * 0.36;
+    if (player.x > threshold) camera.x += WALK_SPEED;
+
+    player.frameTimer += dt;
+    if (player.frameTimer > player.frameSpeed) {
+      player.frame = (player.frame + 1) % 4;
+      player.frameTimer = 0;
+    }
+
+    if (player.x >= walkTarget) {
+      walking = false;
+      player.walking = false;
+      const ok = checkStickOutcome();
+      if (ok) {
+        player.x = platforms[1].x + platforms[1].width - player.size - 6;
+        playBeep({ freq: 880, duration: 0.06, volume: 0.14 });
+        setTimeout(() => advanceAfterSuccess(), 250);
+      } else {
+        setTimeout(() => {
+          stick.state = 'falling';
+        }, 150);
+      }
+    }
+  }
+  if (stick.state === 'falling') {
+    player.y += 9;
+    if (stick.angle > -Math.PI / 2) stick.angle -= 0.08;
+    if (player.y > H + 80) {
+      triggerGameOver();
+    }
+  }
+}
+
+function drawPlayer(x, y, size) {
+  // Dibuja un muñeco simple con cabeza, cuerpo, brazos y piernas
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = '#f2c07f'; // color piel cabeza
+  // cabeza (círculo)
+  ctx.beginPath();
+  ctx.arc(size/2, size/4, size/5, 0, Math.PI*2);
+  ctx.fill();
+
+  // cuerpo (rectángulo)
+  ctx.fillStyle = '#3a7bd5'; // azul camisa
+  ctx.fillRect(size*0.3, size/3, size*0.4, size*0.5);
+
+  // brazos (líneas)
+  ctx.strokeStyle = '#3a7bd5';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(size*0.3, size/3 + 8);
+  ctx.lineTo(0, size/1.7);
+  ctx.moveTo(size*0.7, size/3 + 8);
+  ctx.lineTo(size, size/1.7);
+  ctx.stroke();
+
+  // piernas (líneas)
+  ctx.strokeStyle = '#2e3b4e';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(size*0.4, size*0.8);
+  ctx.lineTo(size*0.4, size);
+  ctx.moveTo(size*0.6, size*0.8);
+  ctx.lineTo(size*0.6, size);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Fondo cielo con degradado
+  const grd = ctx.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#7ec0ee');
+  grd.addColorStop(0.6, '#bfeaff');
+  grd.addColorStop(1, '#87CEEB');
+  ctx.fillStyle = grd;
+  ctx.fillRect(0, 0, W, H);
+
+  // Nubes simples
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.ellipse(W * 0.2 - (camera.x * 0.02) % W, 70, 60, 26, 0, 0, Math.PI * 2);
+  ctx.ellipse(W * 0.28 - (camera.x * 0.02) % W, 70, 46, 20, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(W * 0.7 - (camera.x * 0.02) % W, 110, 72, 28, 0, 0, Math.PI * 2);
+  ctx.ellipse(W * 0.78 - (camera.x * 0.02) % W, 110, 50, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Suelo
+  ctx.fillStyle = '#6b4e2d';
+  ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+
+  ctx.save();
+  ctx.translate(-camera.x, 0);
+
+  // Plataformas (torres)
+  platforms.forEach((p) => {
+    ctx.fillStyle = '#5b4330';
+    ctx.fillRect(p.x, GROUND_Y - 12, p.width, 12);
+    ctx.fillStyle = '#b89b5b';
+    ctx.fillRect(p.x, GROUND_Y - 80, p.width, 68);
+  });
+
+  // Barra (stick)
+  ctx.strokeStyle = '#362f2d';
+  ctx.lineWidth = 5;
+  ctx.save();
+  // La barra nace justo en el borde derecho de la plataforma actual
+  const baseX = platforms[0].x + platforms[0].width;
+  const baseY = GROUND_Y - 80;
+  ctx.translate(baseX, baseY);
+  ctx.rotate(stick.angle);
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, -stick.length); // Línea hacia arriba, porque rota desde vertical a horizontal
+  ctx.stroke();
+  ctx.restore();
+
+  // Jugador sobre la plataforma (arriba)
+  drawPlayer(player.x, player.y, player.size);
+
+  ctx.restore();
+
+  if (gameOver) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ff5555';
+    ctx.font = 'bold 40px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('¡Perdiste!', W/2, H/2 - 20);
+    ctx.font = '20px Arial';
+    ctx.fillText('Presiona "Reiniciar" para jugar de nuevo', W/2, H/2 + 20);
+  }
+}
+
+// Sonidos mejorados (tonos más agradables y cortos)
+function playGrowTick() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = 500 + Math.random() * 150;
+  gainNode.gain.setValueAtTime(0.04, audioCtx.currentTime);
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.05);
+}
+function playPlace() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.value = 800;
+  gainNode.gain.setValueAtTime(0.07, audioCtx.currentTime);
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.1);
+}
+function playWalkStep() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'square';
+  osc.frequency.value = 260;
+  gainNode.gain.setValueAtTime(0.03, audioCtx.currentTime);
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.07);
+}
+function playBeep({ freq=600, duration=0.1, volume=0.1 } = {}) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = freq;
+  gainNode.gain.setValueAtTime(volume, audioCtx.currentTime);
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + duration);
+}
+function playFall() {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.value = 150;
+  gainNode.gain.setValueAtTime(0.15, audioCtx.currentTime);
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.5);
+}
+
+let audioCtx = null;
+function ensureAudio() {
+  if (audioCtx == null) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+}
+
+function loop(timestamp=0) {
+  if (!lastTime) lastTime = timestamp;
+  const dt = timestamp - lastTime;
+  lastTime = timestamp;
+  if (running) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  initWorld();
+  running = true;
+  gameOver = false;
+  restartBtn.style.display = 'none';
+  introOverlay.style.display = 'none';
+}
+
+restartBtn.addEventListener('click', () => {
+  startGame();
+});
+introOverlay.addEventListener('click', () => {
+  startGame();
+});
+
+// Iniciar todo
+initWorld();
+loop();
+</script>
+</body>
+</html>
+
